@@ -1,0 +1,505 @@
+// Routine Manager: proposta de modelagem (Fase 1)
+// Convenções:
+// - id UUID; userId em toda tabela (isolamento por usuário)
+// - Datas de calendário (dia) = @db.Date; instantes = DateTime (UTC)
+// - Horários "de relógio" (08:00) = minutos desde 00:00 (Int), no fuso do usuário
+// - Percentuais e consistência NÃO são persistidos: são calculados no domínio
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/infrastructure/database/generated"
+}
+
+// Prisma 7: a URL de conexão fica em prisma.config.ts, não aqui.
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────── Enums ─────────
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum ActivityKind {
+  FIXED // compromisso fixo (trabalho, aula)
+  FLEXIBLE // atividade movível
+}
+
+enum OccurrenceStatus {
+  DONE
+  SKIPPED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum HabitStatus {
+  ACTIVE
+  PAUSED
+}
+
+enum GoalHorizon {
+  SHORT
+  MEDIUM
+  LONG
+}
+
+enum GoalStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum AimCategory {
+  WARMUP
+  FLICKS
+  TRACKING
+  MICRO_ADJUSTMENTS
+  MOUSE_CONTROL
+  COUNTER_STRAFING
+  MOVEMENT
+  THE_RANGE
+  DEATHMATCH
+  CUSTOM
+}
+
+enum ViolinFocus {
+  BOWING
+  SOUND_QUALITY
+  INTONATION
+  SCALES
+  MUSIC_READING
+  REPERTOIRE
+  HYMNS
+  TECHNICAL_STUDIES
+}
+
+enum StudyArea {
+  PROGRAMMING
+  FINANCE
+  OTHER
+}
+
+// ───────── Usuário e configurações ─────────
+
+model User {
+  id        String   @id @db.Uuid // = id do Supabase Auth (auth.users.id)
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  settings     UserSettings?
+  categories   Category[]
+  activities   RoutineActivity[]
+  tasks        Task[]
+  habits       Habit[]
+  goals        Goal[]
+  workouts     WorkoutSession[]
+  aimExercises AimExercise[]
+  aimSessions  AimTrainingSession[]
+  violin       ViolinPractice[]
+  bible        BibleStudy[]
+  readingPlans BibleReadingPlan[]
+  studyLogs    StudyLog[]
+  reviews      WeeklyReview[]
+}
+
+model UserSettings {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @unique @db.Uuid
+  timezone      String   @default("America/Sao_Paulo")
+  theme         String   @default("system")
+  workStart     Int      @default(480) // 08:00
+  workEnd       Int      @default(1020) // 17:00
+  workDays      Int[]    @default([1, 2, 3, 4, 5]) // 0=dom ... 6=sáb
+  sleepTime     Int      @default(1380) // 23:00
+  wakeTime      Int      @default(300) // 05:00
+  notifications Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Category {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  name      String
+  color     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activities RoutineActivity[]
+  tasks      Task[]
+  habits     Habit[]
+  goals      Goal[]
+
+  @@unique([userId, name])
+}
+
+// ───────── Rotina (fonte única de agenda) ─────────
+// Calendário NÃO é tabela própria: é uma projeção de
+// RoutineActivity (+ocorrências) + Task com prazo + Goal com prazo.
+
+model RoutineActivity {
+  id              String       @id @default(uuid()) @db.Uuid
+  userId          String       @db.Uuid
+  categoryId      String?      @db.Uuid
+  habitId         String?      @db.Uuid // vínculo evita duplicar evento + hábito
+  title           String
+  description     String?
+  kind            ActivityKind @default(FLEXIBLE)
+  priority        Priority     @default(MEDIUM)
+  startDate       DateTime     @db.Date // 1ª ocorrência (ou data única)
+  startTime       Int // minutos desde 00:00
+  endTime         Int
+  recurrenceRule  String? // RRULE (RFC 5545); null = pontual
+  recurrenceUntil DateTime?    @db.Date
+  isActive        Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category    Category?            @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  habit       Habit?               @relation(fields: [habitId], references: [id], onDelete: SetNull)
+  occurrences ActivityOccurrence[]
+
+  @@index([userId, startDate])
+}
+
+// Exceções e conclusões de ocorrências geradas pela regra.
+// Ocorrências NÃO são pré-geradas: só existe linha quando algo acontece
+// (concluiu, pulou, cancelou, remarcou).
+model ActivityOccurrence {
+  id           String           @id @default(uuid()) @db.Uuid
+  activityId   String           @db.Uuid
+  date         DateTime         @db.Date // data original da ocorrência
+  status       OccurrenceStatus
+  newDate      DateTime?        @db.Date // se remarcada
+  newStartTime Int?
+  newEndTime   Int?
+  completedAt  DateTime?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  activity RoutineActivity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@unique([activityId, date])
+}
+
+// ───────── Tarefas ─────────
+
+model Task {
+  id             String     @id @default(uuid()) @db.Uuid
+  userId         String     @db.Uuid
+  categoryId     String?    @db.Uuid
+  goalId         String?    @db.Uuid
+  habitId        String?    @db.Uuid
+  title          String
+  description    String?
+  notes          String?
+  priority       Priority   @default(MEDIUM)
+  status         TaskStatus @default(PENDING)
+  dueDate        DateTime?  @db.Date
+  dueTime        Int?
+  recurrenceRule String?
+  completedAt    DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  goal     Goal?     @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  habit    Habit?    @relation(fields: [habitId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status, dueDate])
+}
+
+// ───────── Hábitos ─────────
+
+model Habit {
+  id           String      @id @default(uuid()) @db.Uuid
+  userId       String      @db.Uuid
+  categoryId   String?     @db.Uuid
+  goalId       String?     @db.Uuid
+  name         String
+  description  String?
+  weekDays     Int[] // dias previstos (0-6): base do cálculo de consistência
+  weeklyTarget Int
+  status       HabitStatus @default(ACTIVE)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category    Category?         @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  goal        Goal?             @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  completions HabitCompletion[]
+  activities  RoutineActivity[]
+  tasks       Task[]
+}
+
+model HabitCompletion {
+  id        String   @id @default(uuid()) @db.Uuid
+  habitId   String   @db.Uuid
+  date      DateTime @db.Date
+  note      String?
+  createdAt DateTime @default(now())
+
+  habit Habit @relation(fields: [habitId], references: [id], onDelete: Cascade)
+
+  @@unique([habitId, date])
+}
+
+// ───────── Metas ─────────
+
+model Goal {
+  id          String      @id @default(uuid()) @db.Uuid
+  userId      String      @db.Uuid
+  categoryId  String?     @db.Uuid
+  title       String
+  description String?
+  notes       String?
+  horizon     GoalHorizon
+  status      GoalStatus  @default(ACTIVE)
+  startDate   DateTime    @db.Date
+  deadline    DateTime?   @db.Date
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category   Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  milestones GoalMilestone[]
+  tasks      Task[]
+  habits     Habit[]
+
+  @@index([userId, status])
+}
+
+model GoalMilestone {
+  id          String    @id @default(uuid()) @db.Uuid
+  goalId      String    @db.Uuid
+  title       String
+  position    Int
+  completedAt DateTime? // histórico: quando cada etapa foi concluída
+  createdAt   DateTime  @default(now())
+
+  goal Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@index([goalId, position])
+}
+
+// ───────── Academia ─────────
+
+model WorkoutSession {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @db.Uuid
+  date            DateTime @db.Date
+  muscleGroup     String
+  durationMinutes Int?
+  cardioMinutes   Int?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  exercises WorkoutExercise[]
+
+  @@index([userId, date])
+}
+
+model WorkoutExercise {
+  id        String  @id @default(uuid()) @db.Uuid
+  sessionId String  @db.Uuid
+  name      String
+  position  Int
+  notes     String?
+
+  session WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sets    WorkoutSet[]
+}
+
+// Uma linha por série: permite variar repetições e carga entre séries.
+model WorkoutSet {
+  id         String   @id @default(uuid()) @db.Uuid
+  exerciseId String   @db.Uuid
+  position   Int // ordem da série (1, 2, 3...)
+  reps       Int
+  weightKg   Decimal? @db.Decimal(6, 2)
+
+  exercise WorkoutExercise @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+
+  @@unique([exerciseId, position])
+}
+
+// ───────── Treino de AIM ─────────
+
+model AimExercise {
+  id        String      @id @default(uuid()) @db.Uuid
+  userId    String      @db.Uuid
+  name      String
+  category  AimCategory
+  createdAt DateTime    @default(now())
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries AimSessionEntry[]
+
+  @@unique([userId, name])
+}
+
+model AimTrainingSession {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @db.Uuid
+  date            DateTime @db.Date
+  durationMinutes Int
+  difficulties    String?
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries AimSessionEntry[]
+
+  @@index([userId, date])
+}
+
+// Resultado é informado pelo usuário (valor + unidade livres).
+// Nenhuma métrica é inventada ou calculada pelo sistema.
+model AimSessionEntry {
+  id          String   @id @default(uuid()) @db.Uuid
+  sessionId   String   @db.Uuid
+  exerciseId  String   @db.Uuid
+  minutes     Int?
+  resultValue Decimal? @db.Decimal(10, 2)
+  resultUnit  String?
+  notes       String?
+
+  session  AimTrainingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  exercise AimExercise        @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+}
+
+// ───────── Violino ─────────
+
+model ViolinPractice {
+  id              String        @id @default(uuid()) @db.Uuid
+  userId          String        @db.Uuid
+  date            DateTime      @db.Date
+  durationMinutes Int
+  focusAreas      ViolinFocus[]
+  pieces          String[] // músicas/hinos estudados
+  exercises       String?
+  difficulties    String?
+  notes           String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, date])
+}
+
+// ───────── Estudos bíblicos ─────────
+
+model BibleStudy {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @db.Uuid
+  date              DateTime @db.Date
+  book              String
+  chapter           Int
+  verses            String? // ex.: "1-10"
+  historicalContext String?
+  interpretation    String?
+  application       String?
+  notes             String?
+  planItemId        String?  @db.Uuid // leitura do plano que este estudo cumpre
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user     User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  planItem BibleReadingPlanItem? @relation(fields: [planItemId], references: [id], onDelete: SetNull)
+
+  @@index([userId, date])
+  @@index([userId, book])
+}
+
+// Progresso por livro é calculado a partir de BibleStudy (capítulos distintos
+// estudados ÷ total de capítulos do livro, constante no domínio).
+model BibleReadingPlan {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  name        String
+  description String?
+  startDate   DateTime  @db.Date
+  endDate     DateTime? @db.Date
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  user  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items BibleReadingPlanItem[]
+
+  @@index([userId, isActive])
+}
+
+model BibleReadingPlanItem {
+  id           String    @id @default(uuid()) @db.Uuid
+  planId       String    @db.Uuid
+  position     Int
+  book         String
+  chapterStart Int
+  chapterEnd   Int
+  plannedDate  DateTime? @db.Date
+
+  plan    BibleReadingPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  studies BibleStudy[]
+
+  @@index([planId, position])
+}
+
+// ───────── Estudos (programação e educação financeira) ─────────
+
+model StudyLog {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  area      StudyArea
+  date      DateTime  @db.Date
+  topic     String
+  minutes   Int
+  learnings String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, area, date])
+}
+
+// ───────── Revisão semanal ─────────
+
+model WeeklyReview {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @db.Uuid
+  weekStart       DateTime @db.Date // segunda-feira da semana revisada
+  wentWell        String?
+  toImprove       String?
+  difficulties    String?
+  notDone         String?
+  nextPriorities  String?
+  metricsSnapshot Json? // foto dos indicadores no momento da revisão (preserva histórico)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, weekStart])
+}

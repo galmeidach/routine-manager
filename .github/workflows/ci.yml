@@ -16,6 +16,8 @@ jobs:
       # Valor fictício: só para o Prisma e o env.ts carregarem.
       # Ainda não há testes de integração que conectem ao banco.
       DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-placeholder
     steps:
       - uses: actions/checkout@v4
 

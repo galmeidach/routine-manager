@@ -1,6 +1,6 @@
 import { Suspense } from "react";
-import { Sidebar } from "@/components/navigation/layout/siderbar";
-import { Topbar } from "@/components/navigation/layout/topbar";
+import { Sidebar } from "@/components/layout/sidebar";
+import { Topbar } from "@/components/layout/topbar";
 import { requireUser } from "@/infrastructure/auth/get-current-user";
 import { provisionUser } from "@/modules/user";
 

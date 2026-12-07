@@ -1,4 +1,4 @@
-import { SidebarNav } from "@/components/navigation/siderbar-nav";
+import { SidebarNav } from "@/components/navigation/sidebar-nav";
 
 export function Sidebar() {
   return (

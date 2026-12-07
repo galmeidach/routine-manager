@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button";
+import { Button } from "../ui/button";
 import { getCurrentUser } from "@/infrastructure/auth/get-current-user";
 import { logoutAction } from "@/modules/user";
 import { Suspense } from "react";

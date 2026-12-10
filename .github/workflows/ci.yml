@@ -12,10 +12,23 @@ concurrency:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: routine
+          POSTGRES_PASSWORD: routine
+          POSTGRES_DB: routine_manager_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U routine -d routine_manager_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
-      # Valor fictício: só para o Prisma e o env.ts carregarem.
-      # Ainda não há testes de integração que conectem ao banco.
-      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      # Banco de serviço, descartado ao fim do job. O nome termina em _test.
+      DATABASE_URL: postgresql://routine:routine@localhost:5432/routine_manager_test
       NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-placeholder
     steps:
@@ -43,6 +56,9 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+      - name: Integration tests
+        run: npm run test:integration
 
       - name: Build
         run: npm run build
